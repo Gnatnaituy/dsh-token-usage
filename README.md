@@ -1,6 +1,6 @@
 # dsh-token-usage
 
-DeepSeek Harness 的 Token 用量统计插件：在「设置」里新增一个 **Token 用量** 页面，展示
+DeepSeek Harness 的 Token 用量统计插件：在**右侧边栏**新增一个 **Token 用量** 标签页（与 上下文 / Git / 浏览器 同一处），展示
 
 - **总用量**：跨所有模型供应商、所有模型的 token 汇总（今日 / 近 7 日 / 近 30 日 / 全部），
   以及输入、输出、缓存读、缓存写、推理的分项；
@@ -27,7 +27,11 @@ node tools/install-into-profile.mjs --uninstall
    （排在 `@deepseek-ai/dsh-web-app` 之后）；
 3. 清扫旧版本脚本可能留在 profile `cordis.patch.yml` 里的手写 `token-usage` 行。
 
-装完等一两秒，刷新浏览器页面，打开 **设置 → Token 用量** 即可。
+装完等一两秒，刷新浏览器页面，点开右侧边栏（会话头部右上角的展开按钮）。
+如果新会话默认打开的是侧边栏引导页，点 **Token 用量** 卡片即可；已经开着别的标签页时，
+点标签条上的 **+** 打开引导页再选它。
+
+> 旧版本的「设置 → Token 用量」入口已移除：页面只存在于右侧边栏。
 
 ### 为什么是 bundle 挂载
 
@@ -69,13 +73,18 @@ lib/index.js          host 半（Cordis 插件）
   │        POST /dsh-token-usage/rescan     强制全量重扫
 lib/core.js           纯聚合：事件折叠、窗口（今日/7/30/全部）、日历、按供应商分组
 lib/session-scan.js   多帧 Zstandard 帧扫描 + 会话日志抽取
-lib/client.js         browser 半：设置页 UI（模块加载器 CJS 格式，无构建步骤）
+lib/client.js         browser 半：右侧边栏标签页（模块加载器 CJS 格式，无构建步骤）
 tools/install-into-profile.mjs   安装 / 卸载
 test/                 纯逻辑单元测试 + client 冒烟测试（无浏览器、无 harness）
 ```
 
 页面只读 host 的汇总路由，不自己做任何统计，所以页面与账本永不分叉；
 页面上的「重新扫描」按钮对应 `POST /rescan`。
+
+浏览器半按右侧边栏的两段式注册接入：`ctx.sidebarRightTabs.register({ id, kind, title, guide })`
+声明标签类型与引导页入口，`sidebar.right.pane.tab` / `sidebar.right.pane.tab.title`
+两个 keyed slot 提供正文与标签标题。`guide` 卡片是唯一的入口：侧边栏的引导页
+（标签条 **+**）里选择 **Token 用量**，标签页就会在会话旁打开。
 
 ## 开发
 
@@ -84,12 +93,21 @@ npm test                  # node --test test/（core + session-scan + client 冒
 node tools/install-into-profile.mjs --dry-run
 ```
 
-改 `lib/client.js` 后刷新页面即生效（模块系统按文件 mtime/大小算 revision，重新拉 bundle）。
+改 `lib/client.js` 后通常会被 `dsh-client-hmr` 热替换（Host 每 500ms 轮询 bundle 的
+mtime/size，重建后推给打开的页面），不必刷新；若热替换失败（页面出现同步错误，
+或右侧边栏变空白），**刷新页面**或重启 DSH Desktop 即可回到干净的一版 —— HMR 的失败
+策略是拆掉旧 fiber 后不恢复旧 bundle，只有重新加载才能清掉半截注册。
+
+> 注册进侧边栏的文案 thunk（`title` / `description`）不能在渲染时再读 `ctx.locale`：
+> 热替换会先拆掉旧 fiber，之后的渲染里 `ctx.locale` 会抛
+> `cannot get required service "locale" in inactive context`，整块 guide 正文会被
+> slot 的 error boundary 清空（表现为侧边栏空白）。apply 时 `ctx.locale.bind(NS)`
+> 拿到稳定 reader，之后只用它。
 
 > client 半要守 React 的 hook 规则：`CalendarCard` 自己用 hook，所以必须写
 > `h(CalendarCard, props)` 挂载，不能写成 `CalendarCard(props)`。后者会把它的 hook
-> 追加到 `TokenUsageSection` 的 hook 链表上——第一次渲染（loading 占位）看不出来，
-> 等 fetch 回来第二次渲染就抛 React error #310，整个设置页内容变空白。
+> 追加到 `TokenUsagePanel` 的 hook 链表上——第一次渲染（loading 占位）看不出来，
+> 等 fetch 回来第二次渲染就抛 React error #310，整个标签页内容变空白。
 > `test/client-smoke.test.mjs` 里的严格 hook 调度器按 React 的规则比较同一组件前后
 > 两次渲染的 hook 数量，会复现这个错误。
 

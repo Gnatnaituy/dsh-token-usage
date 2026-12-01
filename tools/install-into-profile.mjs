@@ -224,4 +224,4 @@ if (swept.removed) {
   say('cordis.patch.yml 没有手写的挂载行')
 }
 
-say('完成。profile 的 bundles 列表会被热重载，几秒后刷新页面即可在「设置」看到 Token 用量。')
+say('完成。profile 的 bundles 列表会被热重载，几秒后刷新页面即可在右侧边栏看到「Token 用量」（标签条 + → 引导页卡片）。')

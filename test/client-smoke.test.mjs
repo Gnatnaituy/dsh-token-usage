@@ -5,7 +5,7 @@
  * Node by providing the two globals it reaches for: `window.__ModuleLoader__`
  * and a `require` that answers from the frozen platform table. React is replaced
  * by a shim that records elements instead of rendering them, which lets the test
- * call the registered section component directly and walk the element tree it
+ * call the registered panel component directly and walk the element tree it
  * returns — the same tree the slot renderer would mount.
  */
 
@@ -37,7 +37,7 @@ function createReact() {
 
 /** Load the bundle and capture what it registered. */
 function loadBundle() {
-  const captured = { registrations: [], effects: [], localeRegistrations: [], injections: [] }
+  const captured = { registrations: [], effects: [], localeRegistrations: [], injections: [], tabTypes: [], serviceInjections: [] }
   const { React, state } = createReact()
   const requireShim = (id) => {
     if (id === 'react') return React
@@ -57,12 +57,22 @@ function loadBundle() {
 
 /** The context a browser plugin receives, recording every registration. */
 function createContext(captured) {
+  const tabs = {
+    register: (definition) => {
+      captured.tabTypes.push(definition)
+      return () => {}
+    },
+  }
   const ctx = {
     logger: { warn: () => {}, info: () => {} },
     effect: (callback, label) => {
       const disposer = callback()
       captured.effects.push({ label, disposer })
       return () => {}
+    },
+    inject: (names, callback) => {
+      captured.serviceInjections.push(names)
+      return callback({ get: (name) => (name === 'sidebarRightTabs' ? tabs : undefined) })
     },
     locale: {
       register: (ns, dicts) => {
@@ -130,7 +140,7 @@ function payload() {
 
 /**
  * Expand one element: a component element renders itself, host output is
- * walked as it stands. The cards below the section are components, so a tree
+ * walked as it stands. The cards below the panel are components, so a tree
  * is only readable once they have rendered.
  * @param node - element or host output.
  * @returns the rendered tree.
@@ -174,21 +184,56 @@ test('the bundle registers one module-loader factory under the plugin id', () =>
   assert.equal(typeof plugin.apply, 'function')
 })
 
-test('apply registers dictionaries and one settings section', () => {
+test('apply registers dictionaries and the right sidebar tab type', () => {
   const { plugin, captured } = loadBundle()
   plugin.apply(createContext(captured))
   assert.equal(captured.localeRegistrations.length, 1)
-  assert.equal(captured.localeRegistrations[0].ns, 'settings.tokenUsage')
+  assert.equal(captured.localeRegistrations[0].ns, 'tokenUsage')
   assert.ok(captured.localeRegistrations[0].dicts.zh.title.length > 0)
   assert.ok(captured.localeRegistrations[0].dicts.en.title.length > 0)
-  assert.deepEqual(captured.injections, ['settings.section'])
-  assert.equal(captured.registrations.length, 1)
-  const { options } = captured.registrations[0]
-  assert.equal(options.name, 'settings.section')
-  assert.equal(options.id, 'token-usage')
-  assert.equal(options.locale, 'settings.tokenUsage')
-  assert.equal(typeof options.label, 'function')
-  assert.equal(typeof options.order, 'number')
+  assert.ok(captured.localeRegistrations[0].dicts.zh.guideHint.length > 0)
+
+  // No settings section survives: the page exists only as a sidebar tab.
+  assert.ok(!captured.injections.includes('settings.section'))
+
+  // One tab type, with a guide card so it can be opened from the strip.
+  assert.deepEqual(captured.serviceInjections, [['sidebarRightTabs']])
+  assert.equal(captured.tabTypes.length, 1)
+  const definition = captured.tabTypes[0]
+  assert.equal(definition.id, 'dsh-token-usage/panel')
+  assert.equal(definition.kind, 'token-usage')
+  assert.equal(typeof definition.title, 'function')
+  assert.equal(definition.title(), 'title')
+  assert.equal(definition.guide.length, 1)
+  assert.equal(definition.guide[0].id, 'token-usage')
+  assert.equal(definition.guide[0].order, 26)
+  assert.equal(typeof definition.guide[0].title, 'function')
+  assert.equal(definition.guide[0].title(), 'title')
+  assert.equal(typeof definition.guide[0].description, 'function')
+  assert.equal(definition.guide[0].description(), 'guideHint')
+  assert.equal(typeof definition.guide[0].icon, 'function')
+  assert.equal(expand(definition.guide[0].icon({ size: 16 })).type, 'svg')
+
+  // The body and the live chip title register under that type's id.
+  assert.deepEqual(captured.injections, ['sidebar.right.pane.tab', 'sidebar.right.pane.tab.title'])
+  assert.equal(captured.registrations.length, 2)
+  const body = captured.registrations.find((entry) => entry.options.name === 'sidebar.right.pane.tab')
+  assert.equal(body.options.key, 'dsh-token-usage/panel')
+  assert.equal(body.options.locale, 'tokenUsage')
+  assert.equal(typeof body.component, 'function')
+  const title = captured.registrations.find((entry) => entry.options.name === 'sidebar.right.pane.tab.title')
+  assert.equal(title.options.key, 'dsh-token-usage/panel')
+  assert.equal(title.options.locale, 'tokenUsage')
+  assert.equal(typeof title.component, 'function')
+})
+
+test('the chip title renders the glyph and the localized label', () => {
+  const { plugin, captured } = loadBundle()
+  plugin.apply(createContext(captured))
+  const title = captured.registrations.find((entry) => entry.options.name === 'sidebar.right.pane.tab.title')
+  const tree = expand({ type: title.component, props: { t: (key) => key }, children: [] })
+  assert.equal(textOf(tree), 'title')
+  assert.equal(findAll(tree, 'svg').length, 1, 'the chip carries a glyph')
 })
 
 test('a duplicate dictionary registration does not fail the mount', () => {
@@ -198,13 +243,19 @@ test('a duplicate dictionary registration does not fail the mount', () => {
     throw new Error('already has locale "zh"')
   }
   assert.doesNotThrow(() => plugin.apply(ctx))
-  assert.equal(captured.registrations.length, 1)
+  assert.equal(captured.tabTypes.length, 1)
+  assert.equal(captured.registrations.length, 2)
 })
 
-test('the section renders the hero, the calendar and the provider groups', () => {
+/** The tab body component captured by `apply`. */
+function bodyComponent(captured) {
+  return captured.registrations.find((entry) => entry.options.name === 'sidebar.right.pane.tab').component
+}
+
+test('the panel renders the hero, the calendar and the provider groups', () => {
   const { plugin, captured, state } = loadBundle()
   plugin.apply(createContext(captured))
-  const component = captured.registrations[0].component
+  const component = bodyComponent(captured)
   // The third useState in this tree is the fetch state; hand it a ready payload
   // so the component renders its real body instead of the loading placeholder.
   state.overrides.set(3, { phase: 'ready', data: payload(), error: '' })
@@ -235,18 +286,18 @@ test('the section renders the hero, the calendar and the provider groups', () =>
   assert.ok(buttons.some((node) => textOf(node) === 'rescan'), 'a rescan action')
 })
 
-test('the section renders a placeholder while the first request is in flight', () => {
+test('the panel renders a placeholder while the first request is in flight', () => {
   const { plugin, captured } = loadBundle()
   plugin.apply(createContext(captured))
-  const component = captured.registrations[0].component
+  const component = bodyComponent(captured)
   const tree = expand(component({ t: (key) => key }))
   assert.ok(textOf(tree).includes('loading'))
 })
 
-test('the section renders an empty state for a ledger with no records', () => {
+test('the panel renders an empty state for a ledger with no records', () => {
   const { plugin, captured, state } = loadBundle()
   plugin.apply(createContext(captured))
-  const component = captured.registrations[0].component
+  const component = bodyComponent(captured)
   const data = payload()
   data.records = 0
   data.providers = []
@@ -265,7 +316,7 @@ test('the section renders an empty state for a ledger with no records', () => {
 test('a failed request keeps the retry affordance', () => {
   const { plugin, captured, state } = loadBundle()
   plugin.apply(createContext(captured))
-  const component = captured.registrations[0].component
+  const component = bodyComponent(captured)
   state.overrides.set(3, { phase: 'failed', data: undefined, error: 'HTTP 500' })
   const tree = expand(component({ t: (key) => key }))
   const text = textOf(tree)
@@ -279,8 +330,8 @@ test('a failed request keeps the retry affordance', () => {
  * A React-shaped hook dispatcher, strict enough to enforce React's own hook
  * rule: every render of one component must use the same hooks in the same
  * order. The page crashed in the browser with React error #310 because the
- * section called a card that owns hooks as a plain function, so those hooks
- * landed on the section's list — and only on the renders where the fetch had
+ * panel called a card that owns hooks as a plain function, so those hooks
+ * landed on the panel's list — and only on the renders where the fetch had
  * already answered. A single-render smoke test cannot see that.
  */
 function createStrictReact() {
@@ -359,9 +410,9 @@ function emptyPayload() {
 }
 
 /**
- * Mount the section and render it three times: a ledger with usage, an empty
+ * Mount the panel and render it three times: a ledger with usage, an empty
  * ledger, then usage again — the reload, first-run and rescan sequence a
- * settings page actually walks through.
+ * sidebar tab actually walks through.
  *
  * The fetch state is the third hook this tree calls, so it is swapped through
  * the module's own `useState`: every pass renders the same mounted component,
@@ -371,7 +422,7 @@ function emptyPayload() {
  */
 function renderSequence(states) {
   const { React, render } = createStrictReact()
-  const captured = { effects: [], localeRegistrations: [], injections: [], registrations: [] }
+  const captured = { effects: [], localeRegistrations: [], injections: [], registrations: [], tabTypes: [], serviceInjections: [] }
   const requireShim = (id) => {
     if (id === 'react') return React
     throw new Error(`unexpected require("${id}")`)
@@ -388,7 +439,7 @@ function renderSequence(states) {
   const ctx = createContext(captured)
   ctx.locale.bind = () => (key) => key
   plugin.apply(ctx)
-  const component = captured.registrations[0].component
+  const component = bodyComponent(captured)
 
   const original = React.useState
   const trees = []
@@ -399,7 +450,7 @@ function renderSequence(states) {
       return call === 3 ? [state, () => {}] : original(initial)
     }
     try {
-      trees.push(render(React.createElement(component, { t: (key) => key, close: () => {} })))
+      trees.push(render(React.createElement(component, { t: (key) => key })))
     } finally {
       React.useState = original
     }
@@ -408,7 +459,7 @@ function renderSequence(states) {
   return { tree, text: textOf(tree), trees }
 }
 
-test('the section survives re-rendering after its data arrives', () => {
+test('the panel survives re-rendering after its data arrives', () => {
   // The browser's first render is the loading placeholder, so the sequence
   // starts there and ends with real data: same component, three renders.
   const { tree, text } = renderSequence([
@@ -427,7 +478,7 @@ test('the section survives re-rendering after its data arrives', () => {
   assert.ok(tree !== undefined)
 })
 
-test('the calendar card mounts with its own hook list, not the section\u2019s', () => {
+test('the calendar card mounts with its own hook list, not the panel\u2019s', () => {
   // Guards the fix directly: a card called as a plain function would add its
   // hooks to the caller's list, and the strict dispatcher rejects that.
   const { tree } = renderSequence([
