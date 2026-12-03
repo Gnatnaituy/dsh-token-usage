@@ -10,12 +10,18 @@ import { test } from 'node:test'
 
 import {
   buildSummary,
+  createAggregate,
+  createRecordIndex,
   dayKey,
   dayRange,
   emptyWindow,
+  finalizeSummary,
+  foldRecord,
   mergeRecords,
   prettifyId,
   recordFromEvent,
+  recordIndexAdd,
+  recordIndexHas,
   recordsFromEvents,
   shiftDay,
   totalOf,
@@ -185,4 +191,42 @@ test('prettifyId title-cases the id shapes a provider directory uses', () => {
   assert.equal(prettifyId('command-code'), 'Command Code')
   assert.equal(prettifyId(''), '')
   assert.equal(prettifyId(undefined), '')
+})
+
+test('folding one record at a time renders the same summary as a full rebuild', () => {
+  const today = '2026-09-26'
+  const records = [
+    recordFromEvent('s', message(1, noon(today), 'command-code', 'model-a', { inputTokens: 100, outputTokens: 10, cacheReadTokens: 1, totalTokens: 111 })),
+    recordFromEvent('s', message(2, noon(shiftDay(today, -3)), 'command-code', 'model-a', { inputTokens: 200, outputTokens: 20, totalTokens: 220 })),
+    recordFromEvent('s', message(3, noon(shiftDay(today, -10)), 'opencode-go', 'model-b', { inputTokens: 300, outputTokens: 30, cacheReadTokens: 5, totalTokens: 335 })),
+    recordFromEvent('s', message(4, noon(shiftDay(today, -100)), 'opencode-go', 'model-b', { inputTokens: 400, outputTokens: 40, totalTokens: 440 })),
+  ]
+
+  const incremental = createAggregate({ now: noon(today) })
+  for (const record of records.slice(0, 2)) foldRecord(incremental, record)
+  for (const record of records.slice(2)) foldRecord(incremental, record)
+
+  assert.deepEqual(finalizeSummary(incremental, records.length), buildSummary(records, { now: noon(today) }))
+})
+
+test('an unusable record folds into nothing', () => {
+  const aggregate = createAggregate({ now: noon('2026-09-26') })
+  assert.equal(foldRecord(aggregate, { id: '', t: 1 }), false)
+  assert.equal(foldRecord(aggregate, { id: 'x', t: Number.NaN }), false)
+  assert.equal(foldRecord(aggregate, null), false)
+  assert.equal(aggregate.totals.all.requests, 0)
+})
+
+test('the record index separates sessions and falls back to string ids', () => {
+  const index = createRecordIndex()
+  assert.equal(recordIndexHas(index, 'session-a:1'), false)
+  assert.equal(recordIndexAdd(index, 'session-a:1'), true)
+  assert.equal(recordIndexAdd(index, 'session-a:1'), false)
+  assert.equal(recordIndexHas(index, 'session-a:1'), true)
+  // Same sequence number in another session is a different record.
+  assert.equal(recordIndexHas(index, 'session-b:1'), false)
+  // An id that does not end in a sequence number still deduplicates.
+  assert.equal(recordIndexAdd(index, 'legacy-id'), true)
+  assert.equal(recordIndexAdd(index, 'legacy-id'), false)
+  assert.equal(recordIndexHas(index, ''), true)
 })

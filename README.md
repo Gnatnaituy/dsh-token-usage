@@ -57,26 +57,54 @@ profile 的 `bundles` 列表与 `cordis.patch.yml` 都会被热重载。
 | 文件 | 内容 |
 |---|---|
 | `records.jsonl` | 追加式 JSONL 账本，一行一条用量记录（去重键 `sessionId:seq`） |
-| `scan-cache.json` | 每个会话日志的 `{size, mtimeMs}` 快照，增量重扫只读有变化的文件 |
+| `scan-cache.json` | 每个会话日志的 `{size, mtimeMs, offset, head, sessionId, ambient}`：增量重扫只读新增的字节 |
 
-启动时异步扫描一次 `<home>/sessions` 下所有 `*.jsonl.zstd`（多帧 Zstandard 结构扫描，
-正在写入的撕裂尾帧也能容错读取），与实时事件流汇入同一账本，天然幂等去重。
+账本只追加、从不删改，页面数字直接来自它；会话日志只在账本缺记录时用于回填。
+`scan-cache.json` 里的 `offset` 停在**帧边界**，所以增长中的会话只解码新帧；`head`
+是文件头 32 字节的指纹，日志被替换/压缩重写时会退回全量读取。缓存只有在账本**变短**
+或**首条记录变了**时才作废 —— 账本只会变长，实时事件追加几条不该让下次启动重扫全量。
+
+首次打开标签页（或挂载 20 秒后的空闲预热）才扫描 `<home>/sessions` 下所有
+`*.jsonl.zstd`（多帧 Zstandard 结构扫描，正在写入的撕裂尾帧也能容错读取），与实时
+事件流汇入同一账本，天然幂等去重。解码和解析跑在 worker 线程里，主线程只接收小批量
+记录，所以扫描期间会话流式输出和页面请求都不会被顶住。
+
+### 性能
+
+本机 350 个会话日志（242 MB 压缩 / 975 MB 解出 / 27 万事件）的实测：
+
+| 场景 | 改动前 | 改动后 |
+|---|---|---|
+| 常态重启 | 5.6 s（缓存计数与账本不等，全量重扫） | 45 ms（0 个文件重读） |
+| 全量重扫 | 5.6 s，事件循环 p99 91 ms / max 114 ms | 6.0 s，p99 6 ms / max 7 ms（worker） |
+| 单个 5 MB 会话增长 | 110 ms（整文件重解码） | 1.1 ms（只看新帧） |
+| 汇总刷新（3.9 万条） | 33–64 ms，每条 live 记录后作废 | 0.8 ms（只折叠新增记录） |
+
+账本加载仍与历史条数线性相关（3.9 万条约 40 ms）。去重索引按 `sessionId` 存数字
+`seq`、重复的会话/供应商/模型字符串做驻留：同样 3.88 万条记录，常驻堆从 **22.8 MB**
+降到 **9.4 MB**。这没有改变“全部”窗口的语义 —— 历史明细不会被裁剪。
 
 ## 架构
 
 ```
 lib/index.js          host 半（Cordis 插件）
   ├─ session/event 监听 → 实时记录 assistant/message 用量
-  ├─ UsageStore（lib/store.js）  账本：加载 / 去重 / 追加 / 增量回扫
+  ├─ UsageStore（lib/store.js）  账本：加载 / 去重 / 追加 / 增量回扫 / 汇总增量折叠
   ├─ 路由  GET  /dsh-token-usage/summary   汇总快照（JSON）
-  │        GET  /dsh-token-usage/status     账本状态
+  │        GET  /dsh-token-usage/status     账本状态（含上次扫描的 read/bytesRead）
   │        POST /dsh-token-usage/rescan     强制全量重扫
 lib/core.js           纯聚合：事件折叠、窗口（今日/7/30/全部）、日历、按供应商分组
-lib/session-scan.js   多帧 Zstandard 帧扫描 + 会话日志抽取
+lib/session-scan.js   多帧 Zstandard 帧扫描 + 会话日志解码
+lib/artifact-scan.js  按字节偏移增量读取会话日志（帧边界 / 头部指纹 / 撕裂尾帧）
+lib/scan-worker.js    扫描 worker：主线程之外解码与解析
 lib/client.js         browser 半：右侧边栏标签页（模块加载器 CJS 格式，无构建步骤）
 tools/install-into-profile.mjs   安装 / 卸载
-test/                 纯逻辑单元测试 + client 冒烟测试（无浏览器、无 harness）
+test/                 纯逻辑 / 存储 / 增量扫描单元测试 + client 冒烟测试（无浏览器、无 harness）
 ```
+
+汇总不是每次请求都从账本重算：`lib/core.js` 把聚合拆成
+`createAggregate` / `foldRecord` / `finalizeSummary`，host 半保留聚合体，每次只折叠
+`recordsSince(folded)` 返回的新增记录。窗口按本地日历日划分，跨过午夜会重建一次。
 
 页面只读 host 的汇总路由，不自己做任何统计，所以页面与账本永不分叉；
 页面上的「重新扫描」按钮对应 `POST /rescan`。
@@ -89,7 +117,7 @@ test/                 纯逻辑单元测试 + client 冒烟测试（无浏览器
 ## 开发
 
 ```sh
-npm test                  # node --test test/（core + session-scan + client 冒烟）
+npm test                  # node --test test/（core + session-scan + store + client 冒烟）
 node tools/install-into-profile.mjs --dry-run
 ```
 

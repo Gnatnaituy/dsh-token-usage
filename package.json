@@ -1,6 +1,6 @@
 {
   "name": "dsh-token-usage",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "DSH 插件：在右侧边栏新增「Token 用量」标签页，展示全局总用量、GitHub 风格用量日历，以及按供应商分组的逐模型用量（今日 / 近 7 日 / 近 30 日）。",
   "type": "module",
   "main": "lib/index.js",
