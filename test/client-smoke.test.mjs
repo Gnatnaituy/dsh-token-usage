@@ -206,7 +206,7 @@ test('apply registers dictionaries and the right sidebar tab type', () => {
   assert.equal(definition.title(), 'title')
   assert.equal(definition.guide.length, 1)
   assert.equal(definition.guide[0].id, 'token-usage')
-  assert.equal(definition.guide[0].order, 26)
+  assert.equal(definition.guide[0].order, 35)
   assert.equal(typeof definition.guide[0].title, 'function')
   assert.equal(definition.guide[0].title(), 'title')
   assert.equal(typeof definition.guide[0].description, 'function')
